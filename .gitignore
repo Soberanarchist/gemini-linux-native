@@ -1,0 +1,6 @@
+# Google's proprietary app bundle + Electron runtime — not for redistribution.
+# See README "Setup" to obtain them.
+app/
+runtime/
+electron.zip
+*.log

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Gemini
+Comment=Google Gemini desktop app (native Linux)
+Exec="/home/soberanarchist/Gemini Linux/gemini-native/gemini-native.sh"
+Icon=/home/soberanarchist/Gemini Linux/gemini-native/app/assets/icon.png
+Type=Application
+Categories=Network;Chat;
+StartupNotify=true
+Terminal=false
