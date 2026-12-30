@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini
+GenericName=AI assistant
+Comment=Google Gemini desktop app
+Exec=gemini-desktop %U
+Icon=gemini-desktop
+Terminal=false
+Categories=Network;Chat;
+Keywords=AI;Google;Chat;Assistant;
+StartupNotify=true
+StartupWMClass=gemini-desktop
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Exec=gemini-desktop --open-settings

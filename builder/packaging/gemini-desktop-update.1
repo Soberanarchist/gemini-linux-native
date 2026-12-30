@@ -1,0 +1,29 @@
+.TH GEMINI-DESKTOP-UPDATE 1
+.SH NAME
+gemini-desktop-update \- keep the locally built Gemini desktop app current
+.SH SYNOPSIS
+.B gemini-desktop-update
+[\fB\-\-check\fR] [\fB\-\-force\fR] [\fB\-\-only\-if\-installed\fR]
+.SH DESCRIPTION
+Asks Google's update service for the current version of the Gemini desktop app.
+When it is a new one, downloads it from Google, verifies Google's signature,
+builds a package from it, starts it once as a test, and installs it. Without a
+new version nothing is downloaded. Runs once a day through
+.BR gemini-desktop-update.timer .
+.SH OPTIONS
+.TP
+.B \-\-check
+Only say whether there is an update. Exit status 0: up to date, 2: update available.
+.TP
+.B \-\-force
+Build and install again even when nothing changed.
+.TP
+.B \-\-only\-if\-installed
+Do nothing when Gemini isn't installed. The daily check uses this.
+.SH FILES
+.TP
+.I /var/lib/gemini-desktop-builder
+The lock and the record of the last build.
+.TP
+.I /var/cache/gemini-desktop-builder
+The work folder. Empty except during a build.

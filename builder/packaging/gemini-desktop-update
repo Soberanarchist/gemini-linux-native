@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+#
+# gemini-desktop-update - keep the locally built Gemini desktop app current.
+# SPDX-License-Identifier: MIT
+#
+# Asks Google's update service which version is current. Only when that is a new
+# one, it is downloaded, checked, built and tried out by build-gemini.sh, which
+# runs as its own user without any rights, and then installed. If any of that
+# fails, the version that is installed stays as it is.
+#
+# Run it by hand as root, or let gemini-desktop-update.timer do it once a day.
+#
+set -euo pipefail
+
+BUILDER="/usr/libexec/gemini-desktop-builder/build-gemini.sh"
+BUILD_USER="gemini-desktop-builder"
+STATE_DIR="/var/lib/gemini-desktop-builder"
+STATE_FILE="$STATE_DIR/last-build"
+FAILED_FILE="$STATE_DIR/last-failed"
+# The big files, only there during an update. In /var/cache because snapshots of the system usually leave that out
+CACHE_DIR="/var/cache/gemini-desktop-builder"
+WORK_DIR="$CACHE_DIR/work"          # belongs to the build user
+READY_DIR="$CACHE_DIR/ready"        # belongs to root
+LOCK="$STATE_DIR/lock"
+
+CHECK_ONLY=0
+FORCE=0
+ONLY_INSTALLED=0
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+Usage: gemini-desktop-update [options]
+
+  --check     Say whether there is a new version and do nothing else.
+              Exit 0 when up to date, exit 2 when there is an update.
+  --force     Build and install again even when nothing changed.
+  --only-if-installed
+              Do nothing when Gemini isn't installed. The daily check uses
+              this, so that Gemini doesn't come back after you removed it.
+  -h, --help  Show this help.
+
+Without options: build and install only when Google has a new version.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check)   CHECK_ONLY=1; shift ;;
+        --force)   FORCE=1; shift ;;
+        --only-if-installed) ONLY_INSTALLED=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *)         die "unknown option: $1 (try --help)" ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "must run as root: sudo gemini-desktop-update"
+[ -x "$BUILDER" ] || die "missing build script: $BUILDER"
+id "$BUILD_USER" >/dev/null 2>&1 || die "the user $BUILD_USER is missing; install gemini-desktop-builder again"
+case "$(. /etc/os-release 2>/dev/null; echo " ${ID:-} ${ID_LIKE:-} ")" in      # the same order as in build-gemini.sh
+    *suse*)                    PM=zypper ;;
+    *" fedora "*)              PM=dnf ;;
+    *" debian "*|*" ubuntu "*) PM=apt-get ;;
+    *" arch "*)                PM=pacman ;;
+    *) for PM in dnf zypper apt-get pacman; do ! command -v "$PM" >/dev/null || break; done ;;
+esac
+command -v "$PM" >/dev/null || die "$PM is missing"
+case "$PM" in dnf|zypper) FORMAT=rpm EXT=rpm ;; apt-get) FORMAT=deb EXT=deb ;; pacman) FORMAT=arch EXT=pkg.tar.zst ;; esac
+
+# One at a time: a run by hand and the daily one share the same folders. The
+# second one waits, and then finds that there is nothing left to do.
+if [ "$CHECK_ONLY" -eq 0 ] && [ "${GEMINI_DESKTOP_UPDATE_LOCKED:-}" != 1 ]; then
+    export GEMINI_DESKTOP_UPDATE_LOCKED=1
+    set --
+    [ "$FORCE" -eq 0 ] || set -- --force
+    [ "$ONLY_INSTALLED" -eq 0 ] || set -- "$@" --only-if-installed
+    flock --nonblock --close "$LOCK" true || log "another update is already running, waiting for it to finish"
+    exec flock --close "$LOCK" "$0" "$@"
+fi
+
+# The build script, as its own user, with nothing of root's surroundings
+as_builder() {
+    local v pass=()
+    for v in http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY; do
+        [ -z "${!v:-}" ] || pass+=("$v=${!v}")
+    done
+    ( cd / && setpriv --reuid "$BUILD_USER" --regid "$BUILD_USER" --clear-groups --no-new-privs --inh-caps=-all \
+        env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME="$WORK_DIR" TMPDIR="$WORK_DIR" "${pass[@]}" \
+        "$BUILDER" "$@" )
+}
+
+installed_version() {
+    local v
+    if [ "$FORMAT" = rpm ]; then ! v="$(rpm -q --qf '%{VERSION}' gemini-desktop 2>/dev/null)" || printf '%s\n' "$v"
+    elif [ "$FORMAT" = arch ]; then { LC_ALL=C pacman -Q gemini-desktop 2>/dev/null || true; } | sed -n 's/^gemini-desktop \(.*\)-[0-9.]*$/\1/p'
+    else { dpkg-query -W -f '${db:Status-Status} ${Version}\n' gemini-desktop 2>/dev/null || true; } | sed -n 's/^installed \(.*\)-[0-9]*$/\1/p'; fi
+}
+
+installed_is_intact() {      # every file as the package manager installed it
+    if [ "$FORMAT" = rpm ]; then rpm -V --nodeps gemini-desktop >/dev/null 2>&1
+    elif [ "$FORMAT" = arch ]; then pacman -Qkk gemini-desktop >/dev/null 2>&1
+    else [ -z "$(dpkg --verify gemini-desktop 2>&1)" ]; fi
+}
+
+trap 'echo "error: stopped at line $LINENO" >&2' ERR
+cleanup() { [ "$CHECK_ONLY" -eq 1 ] || rm -rf "$READY_DIR" "${WORK_DIR:?}"/*; }
+trap cleanup EXIT
+
+old="$(installed_version)"
+if [ -z "$old" ] && [ "$ONLY_INSTALLED" -eq 1 ]; then log "Gemini is not installed. To install it: sudo gemini-desktop-update"; exit 0; fi
+
+install -d -m755 "$CACHE_DIR"; install -d -m700 -o "$BUILD_USER" -g "$BUILD_USER" "$WORK_DIR"      # in case somebody emptied /var/cache
+latest="$(as_builder --print-latest)" || die "could not find out Google's current version"
+read -r new sha _ <<<"$latest"
+[[ "$new" =~ ^[0-9.]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]] || die "unexpected output from build-gemini.sh: $latest"
+
+# "Up to date" also depends on the build script: when that changed, build again
+new_id="$sha $(cat "${BUILDER%/*}"/build-gemini.sh "${BUILDER%/*}"/linux/* | sha256sum | cut -c1-16)"
+old_id="$(head -1 "$STATE_FILE" 2>/dev/null || true)"
+
+why=""
+if [ -z "$old" ]; then why="Gemini is not installed yet, Google has $new"
+elif [ "$old" != "$new" ]; then
+    if [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" = "$old" ]; then
+        [ "$FORCE" -eq 1 ] || { log "Gemini $old is installed, and Google currently offers the older $new. Nothing to do"; exit 0; }
+        why="going back from $old to the older $new"
+    else
+        why="new version: $old is installed, Google has $new"
+    fi
+elif [ "$new_id" != "$old_id" ]; then why="$old is current, but it was built differently; building it again"
+elif [ "$FORCE" -eq 1 ]; then why="building $new again"
+fi
+
+if [ -z "$why" ]; then log "up to date: Gemini $old is Google's current version"; exit 0; fi
+log "$why"
+[ "$CHECK_ONLY" -eq 0 ] || exit 2
+if [ "$new_id" = "$(cat "$FAILED_FILE" 2>/dev/null || true)" ] && [ "$FORCE" -eq 0 ]; then
+    log "but Gemini $new was tried before and didn't work on Linux. Waiting for a newer version of Gemini or of"
+    log "gemini-desktop-builder. To try again anyway: sudo gemini-desktop-update --force"
+    exit 0
+fi
+
+rm -rf "$READY_DIR" "${WORK_DIR:?}"/*
+reuse=()
+if [ "$old" = "$new" ] && [ "${old_id%% *}" = "$sha" ] && [ "$FORCE" -eq 0 ] && installed_is_intact; then
+    reuse=(--reuse-installed)
+    log "only the Linux part changed, so nothing has to be downloaded"
+else log "building in 8 steps (this downloads around 520 MB and takes a few minutes)"; fi
+result=0; as_builder --format "$FORMAT" --outdir "$WORK_DIR/out" --expect-sha256 "$sha" "${reuse[@]}" || result=$?
+if [ "$result" -ne 0 ]; then
+    [ "$result" -ne 3 ] || printf '%s\n' "$new_id" > "$FAILED_FILE"
+    if [ -n "$old" ]; then die "the build failed; Gemini $old stays installed"; else die "the build failed; nothing was installed"; fi
+fi
+
+# From here on root works with its own copy, which the build user can't touch any more
+mkdir -m700 "$READY_DIR"
+built="$(find "$WORK_DIR/out" -maxdepth 1 -type f -name "gemini-desktop[-_]*.$EXT" -print -quit)"
+[ -n "$built" ] || die "the build reported success but there is no package"
+package="$READY_DIR/$(basename "$built")"
+cp --no-dereference -- "$built" "$package"
+[ -f "$package" ] && [ ! -L "$package" ] || die "that is not a package: $built"
+
+log "installing $(basename "$package")"
+if [ "$FORMAT" = rpm ]; then
+    [ "$(rpm -qp --qf '%{NAME} %{VERSION} %{ARCH}' "$package" 2>/dev/null)" = "gemini-desktop $new x86_64" ] || die "unexpected package"
+    if [ "$PM" = zypper ]; then
+        # Our package isn't signed: root has just taken it from the build user on this computer. From 100 on it's a note, not an error
+        rc=0; ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive --no-refresh install --allow-unsigned-rpm --oldpackage --force "$package" || rc=$?
+        [ "$rc" -eq 0 ] || { [ "$rc" -ge 100 ] && [ "$rc" -ne 104 ] && [ "$rc" -ne 105 ]; }
+    elif rpm -q "$(rpm -qp "$package" 2>/dev/null)" >/dev/null 2>&1; then dnf reinstall -y "$package"
+    elif [ -n "$old" ] && [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" = "$old" ] && [ "$old" != "$new" ]; then dnf downgrade -y "$package"
+    else dnf install -y "$package"; fi || die "$PM could not install $(basename "$package")"
+elif [ "$FORMAT" = arch ]; then
+    [ "$(LC_ALL=C pacman -Qp "$package" 2>/dev/null)" = "gemini-desktop $new-1" ] || die "unexpected package"
+    pacman -U --noconfirm "$package" || die "pacman could not install $(basename "$package")"
+else
+    [ "$(dpkg-deb -f "$package" Package Version Architecture | sort | sed 's/.*: //' | tr '\n' ' ')" = "amd64 gemini-desktop $new-1 " ] || die "unexpected package"
+    chmod 711 "$READY_DIR"; chmod 644 "$package"        # apt reads it as its own user
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --allow-downgrades "$package" || die "apt could not install $(basename "$package")"
+fi
+[ "$(installed_version)" = "$new" ] || die "Gemini $new is not installed after all"
+
+printf '%s\n' "$new_id" > "$STATE_FILE.new" && mv -f "$STATE_FILE.new" "$STATE_FILE" || die "could not write $STATE_FILE"
+rm -f "$FAILED_FILE"
+log "Gemini $new is installed. If Gemini is open, restart it to use the new version."

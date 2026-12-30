@@ -1,0 +1,14 @@
+[Unit]
+Description=Install a new version of the Gemini desktop app when Google has one
+Documentation=man:gemini-desktop-update(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/gemini-desktop-update --only-if-installed
+TimeoutStartSec=3600
+# In the background, with the lowest priority
+Nice=19
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle

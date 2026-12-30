@@ -26,8 +26,10 @@ gemini-native/
 `gemini-native.sh` simply launches stock Electron against the app directory:
 
 ```sh
-exec ./runtime/electron app --no-sandbox "$@"
+exec ./runtime/electron app "$@"
 ```
+
+It works from any folder, and only adds `--no-sandbox` if Chromium's sandbox can't run on that computer.
 
 The only app-code change is a two-line guard in `app/src/main.js` that disables the
 Windows-only helper named-pipe client (`Google.Gemini.AppLauncher`) on non-Windows
@@ -36,7 +38,33 @@ platforms, removing a harmless retry loop from the logs. Backup of the original:
 through Chromium's own networking stack — the certificate problems that plague the
 app under Wine do not exist here.
 
-## Setup
+## Which way is for you?
+
+| | How it works |
+|---|---|
+| [The package](#install-as-a-package-updates-itself), for Fedora, openSUSE Tumbleweed, Debian, Ubuntu and Arch | Builds, checks and updates itself |
+| [The manual setup](#manual-setup), for anyone who prefers to do it themselves | You get the parts, put them in a folder and update them yourself |
+
+## Install as a package (updates itself)
+
+The `builder/` folder makes a normal package on your own computer: `.rpm` for Fedora and openSUSE Tumbleweed, `.deb` for
+Debian 13, Ubuntu 24.04 and newer, and `.pkg.tar.zst` for Arch. Systems based on these work the same way.
+
+It downloads the Windows installer from Google, checks that it is signed by Google LLC, and takes out `app.asar` without
+changing it. A daily timer does the same for new versions. Chromium's sandbox stays on.
+
+```sh
+cd builder
+bash packaging/make-builder.sh
+```
+
+It sees by itself which package your system needs, and prints the two commands to run next. If a tool is missing, it says
+which one. On Arch, first get [osslsigncode](https://aur.archlinux.org/packages/osslsigncode) from the AUR. More in
+[builder/README.md](builder/README.md).
+
+## Manual setup
+
+For anyone who prefers to do it by hand or doesn't want to use the package.
 
 1. Copy `app/` from any Gemini Windows install (`resources/app.asar`, extracted with
    `npx asar extract`), or use the extracted copy included here.
@@ -49,10 +77,11 @@ app under Wine do not exist here.
    chmod +x runtime/electron
    ```
 
-3. Run `./gemini-native.sh`, or install the desktop entry:
+3. Run `./gemini-native.sh`, or add Gemini to your app menu. Run this in the project folder, it fills in the paths:
 
    ```sh
-   cp Gemini.desktop ~/Desktop/   # adjust paths inside the file first
+   mkdir -p ~/.local/share/applications
+   sed "s|@DIR@|$PWD|g" Gemini.desktop > ~/.local/share/applications/Gemini.desktop
    ```
 
 ## Verified on (2026-12-16)
@@ -69,9 +98,9 @@ app under Wine do not exist here.
 
 ## Known limitations
 
-- **`--no-sandbox`** is required for the same reason it is on many Linux Electron
-  setups (chrome-sandbox setuid helper not installed). Install the sandbox helper and
-  drop the flag if you prefer: `sudo chown root runtime/chrome-sandbox && sudo chmod 4755 runtime/chrome-sandbox`.
+- **Sandbox**: Chromium's sandbox needs unprivileged user namespaces, which some distributions restrict (Ubuntu since
+  24.04). There, `gemini-native.sh` starts with `--no-sandbox` and says so in the terminal. To keep the sandbox, install
+  its helper: `sudo chown root runtime/chrome-sandbox && sudo chmod 4755 runtime/chrome-sandbox`.
 - `gemini_native.node` (Windows PE) is not loadable → the app logs
   *"gemini_native addon unavailable; Will use fallbacks"*. Affected: file-log rotation
   (logs go to stdout instead) and any feature Google implemented only in the addon.
@@ -81,12 +110,12 @@ app under Wine do not exist here.
 - The main process used to retry a Windows named pipe (`\.\pipe\Google.Gemini.AppLauncher`)
   in the background; this is now disabled on Linux by the `main.js` guard described
   above.
-- Auto-update is a no-op (there's no Linux update server) — update by refreshing
-  `app/` from a newer Windows install.
+- With the manual setup, auto-update is a no-op (there's no Linux update server) — update by refreshing
+  `app/` from a newer Windows install. The package in `builder/` updates itself.
 
 ## Legal note
 
 `app/` contains Google's proprietary code extracted from the official Windows
 installer for interoperability/personal use. It is not MIT-licensed; do not
 redistribute the `app/` directory publicly without Google's permission. The
-launcher scripts in this repo are free to share.
+launcher scripts in this repo are free to share. The files in `builder/` are under the MIT license (`builder/LICENSE`).

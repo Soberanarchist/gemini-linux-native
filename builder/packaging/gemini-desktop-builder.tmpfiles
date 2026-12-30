@@ -1,0 +1,3 @@
+d /var/lib/gemini-desktop-builder 0755 root root -
+d /var/cache/gemini-desktop-builder 0755 root root -
+d /var/cache/gemini-desktop-builder/work 0700 gemini-desktop-builder gemini-desktop-builder -

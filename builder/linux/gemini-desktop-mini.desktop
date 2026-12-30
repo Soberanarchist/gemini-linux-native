@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini
+Comment=The small Gemini window. This file gives it the right icon
+Exec=gemini-desktop
+Icon=gemini-desktop
+Terminal=false
+NoDisplay=true
+StartupWMClass=gemini-desktop-mini
